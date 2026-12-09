@@ -1,66 +1,320 @@
 #!/usr/bin/env bash
 
-[[ "$1" == "--version" ]] && {
-    version="1.4.0"
-    build=""
+VERSION=1.5.0
 
-    if hash sha2 &>/dev/null && hash grep &>/dev/null && hash cut &>/dev/null && hash xargs &>/dev/null; then
-        build="+$(sha2 $0 | grep SHA-256 | cut -f2- -d'=' | xargs)"
-    fi
+usage() {
+    cat <<'HELP'
+Usage: upall [--formula | --cask | --mas | --composer | --oh-my-zsh | --cleanup]
+             [--low-disk] [--min-free-gib N] [--resume] [--dry-run]
+       upall --version | --help
 
-    printf "%s version %s%s\n" 'upall' $version $build
-    exit 0
+With no selector, update Oh My Zsh, Homebrew formulae and casks, Mac App
+Store apps, and Composer. Homebrew and App Store items run sequentially.
+  --cleanup         Run standard Homebrew cleanup without autoremove.
+  --low-disk        Discard the cached download after each successful cask.
+  --min-free-gib N  Minimum free GiB before updates (default 5, 0 disables).
+                    Also configurable with UPALL_MIN_FREE_GIB.
+  --resume          Continue with the original selector and low-disk setting.
+  --dry-run         Show the selected stages without running package managers.
+HELP
 }
 
-ZSH=$HOME/.oh-my-zsh
-if [ -f "$ZSH/tools/upgrade.sh" ]; then
-  printf '\033[0;32m%s\033[0m\n' 'upall: [oh-my-zsh] Upgrading'
-  printf '\033[0;32m%s\033[0m\n' '//'
-  env ZSH=$ZSH bash $ZSH/tools/upgrade.sh
-  echo '.'
-  printf '\033[0;32m%s\033[0m\n' '\\'
+die() {
+    printf 'upall: %s\n' "$*" >&2
+    exit 2
+}
+
+mode=all
+low_disk=0
+dry_run=0
+resume=0
+min_free=${UPALL_MIN_FREE_GIB-5}
+
+if [[ $# == 1 ]]; then
+    case $1 in
+        --help|-h) usage; exit 0 ;;
+        --version)
+            build=
+            if command -v sha2 >/dev/null; then
+                build=$(sha2 "$0" | awk '/SHA-256/ {print $NF; exit}')
+            fi
+            printf 'upall version %s%s\n' "$VERSION" "${build:++$build}"
+            exit 0
+            ;;
+    esac
 fi
 
-if hash brew &>/dev/null; then
-  printf '\033[0;32m%s\033[0m\n' 'upall: [homebrew] Updating'
-  printf '\033[0;32m%s\033[0m\n' '//'
-  brew update
-  echo '.'
-  printf '\033[0;32m%s\033[0m\n' '\\'
+while (( $# )); do
+    case $1 in
+        --formula|--cask|--mas|--composer|--oh-my-zsh|--cleanup)
+            [[ $mode == all ]] || die 'Choose one update selector.'
+            mode=${1#--}
+            ;;
+        --low-disk) low_disk=1 ;;
+        --dry-run) dry_run=1 ;;
+        --resume) resume=1 ;;
+        --min-free-gib)
+            (( $# >= 2 )) || die '--min-free-gib requires a value.'
+            min_free=$2
+            shift
+            ;;
+        *) die "Unknown option: $1. See --help." ;;
+    esac
+    shift
+done
 
-  printf '\033[0;32m%s\033[0m\n' 'upall: [homebrew] Upgrading all formulas'
-  printf '\033[0;32m%s\033[0m\n' '//'
-  brew upgrade --greedy
-  echo '.'
-  printf '\033[0;32m%s\033[0m\n' '\\'
+[[ $min_free =~ ^(0|[1-9][0-9]{0,5})$ ]] ||
+    die 'Minimum free space must be a whole number from 0 to 999999 GiB.'
+min_kib=$(( min_free * 1024 * 1024 ))
+if (( low_disk )) && [[ $mode != all && $mode != cask ]]; then
+    die '--low-disk requires the full or cask workflow.'
 fi
 
-if hash brew cu &>/dev/null; then
-  printf '\033[0;32m%s\033[0m\n' 'upall: [homebrew-cask] Upgrading all outdated casks'
-  printf '\033[0;32m%s\033[0m\n' '//'
-  brew cu --no-brew-update --all --yes --force
-  echo '.'
-  printf '\033[0;32m%s\033[0m\n' '\\'
+run_stage() {
+    [[ $mode == all || $mode == "$1" ]]
+}
+
+if (( dry_run )); then
+    printf 'Dry run (minimum free space: %s GiB)\n' "$min_free"
+    run_stage oh-my-zsh && printf '%s\n' 'Update Oh My Zsh with Zsh.'
+    if run_stage formula || run_stage cask; then
+        printf '%s\n' 'Refresh Homebrew metadata.'
+    fi
+    run_stage formula && printf '%s\n' 'Upgrade outdated formulae one at a time.'
+    run_stage cask && printf '%s\n' 'Upgrade outdated casks one at a time (greedy).'
+    (( low_disk )) && printf '%s\n' 'Discard the cached download after each successful cask.'
+    run_stage mas && printf '%s\n' 'Update outdated Mac App Store apps one at a time.'
+    run_stage composer && printf '%s\n' 'Update Composer when supported and update global packages.'
+    [[ $mode == cleanup ]] && printf '%s\n' 'Run standard Homebrew cleanup without autoremove.'
+    (( resume )) && printf '%s\n' 'Resume using the existing progress file during execution.'
+    exit 0
 fi
 
-if hash mas &>/dev/null; then
-  printf '\033[0;32m%s\033[0m\n' 'upall: [mas] Upgrading installed applications'
-  printf '\033[0;32m%s\033[0m\n' '//'
-  mas upgrade
-  echo '.'
-  printf '\033[0;32m%s\033[0m\n' '\\'
+umask 077
+state_dir=${UPALL_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/upall}
+[[ $state_dir == /* ]] || die 'The state directory must be an absolute path.'
+mkdir -p "$state_dir" || die 'Cannot create the state directory.'
+[[ -O $state_dir && ! -L $state_dir ]] || die 'Use a state directory that you own.'
+lock=$state_dir/lock
+state=$state_dir/progress
+[[ $mode != cleanup ]] || state=$state_dir/cleanup-progress
+signature="$VERSION $mode $low_disk"
+mkdir "$lock" 2>/dev/null || die "Another run holds $lock. See --help and the resume documentation."
+trap 'rmdir "$lock"' EXIT
+trap 'printf "upall: Interrupted. Run again with --resume.\n" >&2; exit 130' INT
+trap 'printf "upall: Interrupted. Run again with --resume.\n" >&2; exit 143' TERM
+[[ ! -L $state && ( ! -e $state || -f $state ) ]] || die 'Unexpected progress file type.'
+
+if (( resume )); then
+    IFS= read -r previous < "$state" || die 'No unfinished run to resume.'
+    [[ $previous == "$signature" ]] || die 'Resume with the same version, selector and low-disk setting.'
+else
+    [[ ! -e $state ]] || die "Unfinished run at $state. Use --resume with the original options."
+    printf '%s\n' "$signature" > "$state" || die 'Cannot initialize progress file.'
 fi
 
-if hash composer &>/dev/null; then
-  printf '\033[0;32m%s\033[0m\n' 'upall: [composer] Updating'
-  printf '\033[0;32m%s\033[0m\n' '//'
-  composer self-update
-  echo '.'
-  printf '\033[0;32m%s\033[0m\n' '\\'
+successes=()
+failures=()
+skipped=()
+disk_blocks=0
+record_skip() {
+    skipped+=("$*")
+    printf 'upall: Skipped %s\n' "$*"
+}
+record_failure() {
+    failures+=("$*")
+    printf 'upall: Failed %s\n' "$*" >&2
+}
+unavailable() {
+    if [[ $mode == all ]]; then
+        record_skip "$@"
+    else
+        record_failure "$@"
+    fi
+}
 
-  printf '\033[0;32m%s\033[0m\n' 'upall: [composer] Updating global packages'
-  printf '\033[0;32m%s\033[0m\n' '//'
-  composer global update
-  echo '.'
-  printf '\033[0;32m%s\033[0m\n' '\\'
+export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+disk_paths=("$HOME" "${HOMEBREW_TEMP:-${TMPDIR:-/tmp}}")
+[[ ! -d /Applications ]] || disk_paths+=(/Applications)
+
+has_space() {
+    local path df_output available
+    (( min_kib )) || return 0
+    for path in "${disk_paths[@]}"; do
+        while [[ ! -e $path && $path == /* && $path != / ]]; do
+            path=${path%/*}
+            path=${path:-/}
+        done
+        available=
+        if df_output=$(LC_ALL=C df -Pk "$path"); then
+            available=$(awk 'NR == 2 {print $4}' <<< "$df_output")
+        fi
+        if [[ ! $available =~ ^[0-9]{1,16}$ ]] || (( 10#$available < min_kib )); then
+            printf 'upall: Need %s GiB free on %s (available: %s KiB).\n' \
+                "$min_free" "$path" "${available:-unknown}" >&2
+            return 1
+        fi
+    done
+}
+
+run_step() {
+    local id=$1
+    shift
+    if (( resume )) && grep -Fxq "done $id" "$state"; then
+        record_skip "$id (completed earlier)"
+        return 0
+    fi
+    if [[ $id != brew/cleanup ]] && ! has_space; then
+        record_skip "$id (disk space check)"
+        (( disk_blocks += 1 ))
+        return 1
+    fi
+    printf 'upall: Running %s\n' "$id"
+    if "$@"; then
+        printf 'done %s\n' "$id" >> "$state" || die 'Cannot save progress.'
+        successes+=("$id")
+    else
+        record_failure "$id"
+        return 1
+    fi
+}
+
+# Homebrew reports the cached download path for the cask. Only remove a
+# regular file directly in the real downloads directory under its cache.
+clean_cask_download() {
+    local item=$1 archive parent filename
+    if ! archive=$(brew --cache --cask "$item"); then
+        record_skip "cask/$item cache (Homebrew could not identify the download)"
+        return
+    fi
+    [[ -n $archive && -e $archive ]] || return 0
+    [[ -n $brew_cache_real && $archive == /* ]] || return 1
+    filename=${archive##*/}
+    parent=$(cd -P -- "${archive%/*}" && pwd -P) || return 1
+    if [[ $parent != "$brew_cache_real/downloads" ||
+          ! $filename =~ ^[0-9a-f]{64}--[^/]+$ ||
+          ! -f "$parent/$filename" || -L "$parent/$filename" ]]; then
+        record_skip "cask/$item cache (unexpected download path)"
+        return
+    fi
+    rm -f -- "$parent/$filename" || record_skip "cask/$item cache (could not remove download)"
+}
+
+upgrade_cask() {
+    brew upgrade --cask --greedy "$1" || return 1
+    if (( low_disk )); then
+        clean_cask_download "$1" || record_skip "cask/$1 cache (could not verify path)"
+    fi
+}
+
+brew_items() {
+    local kind=$1 output item
+    local flags=()
+    [[ $kind != cask ]] || flags+=(--greedy)
+    if ! output=$(brew outdated "--$kind" --quiet "${flags[@]}"); then
+        record_failure "$kind discovery"
+        return
+    fi
+    while IFS= read -r item; do
+        [[ -n $item ]] || continue
+        if [[ ! $item =~ ^[[:alnum:]][[:alnum:]_.+@-]*(/[[:alnum:]][[:alnum:]_.+@-]*){0,2}$ ]]; then
+            record_failure "$kind discovery (unexpected item: $item)"
+            continue
+        fi
+        if [[ $kind == cask ]]; then
+            run_step "cask/$item" upgrade_cask "$item"
+        else
+            run_step "formula/$item" brew upgrade --formula "$item"
+        fi
+    done <<< "$output"
+}
+
+if run_stage oh-my-zsh; then
+    omz_dir=${ZSH:-$HOME/.oh-my-zsh}
+    if [[ -f $omz_dir/tools/upgrade.sh ]] && command -v zsh >/dev/null; then
+        run_step oh-my-zsh env ZSH="$omz_dir" zsh "$omz_dir/tools/upgrade.sh"
+    else
+        unavailable 'Oh My Zsh (upgrade script or Zsh missing)'
+    fi
 fi
+
+if run_stage formula || run_stage cask; then
+    if ! command -v brew >/dev/null; then
+        unavailable 'Homebrew (brew missing)'
+    elif ! brew_prefix=$(brew --prefix) || ! brew_cache=$(brew --cache) ||
+            [[ $brew_prefix != /* || $brew_cache != /* ]]; then
+        record_failure 'Homebrew (could not locate prefix or cache)'
+    else
+        initial_disk_paths=("${disk_paths[@]}")
+        disk_paths+=("$brew_prefix" "$brew_cache")
+        if run_step brew/update brew update; then
+            brew_cache_real=$(cd -P -- "$brew_cache" 2>/dev/null && pwd -P)
+            run_stage formula && brew_items formula
+            run_stage cask && brew_items cask
+        else
+            record_skip 'Homebrew packages (metadata refresh incomplete)'
+        fi
+        disk_paths=("${initial_disk_paths[@]}")
+    fi
+fi
+
+if run_stage mas; then
+    if ! command -v mas >/dev/null; then
+        unavailable 'Mac App Store (mas missing)'
+    elif ! mas_items=$(mas outdated); then
+        record_failure 'Mac App Store discovery'
+    else
+        while read -r id description; do
+            [[ -n $id ]] || continue
+            if [[ $id =~ ^[0-9]+$ ]]; then
+                run_step "mas/$id" mas upgrade "$id"
+            else
+                record_failure "Mac App Store discovery (unexpected item: $id $description)"
+            fi
+        done <<< "$mas_items"
+    fi
+fi
+
+if run_stage composer; then
+    if ! command -v composer >/dev/null; then
+        unavailable 'Composer (composer missing)'
+    else
+        if composer_commands=$(composer list --raw); then
+            if grep -Eq '^self-update([[:space:]]|$)' <<< "$composer_commands"; then
+                run_step composer/self-update composer self-update
+            else
+                record_skip 'Composer self-update (unavailable for this installation)'
+            fi
+        else
+            record_failure 'Composer command discovery'
+        fi
+        run_step composer/global composer global update
+    fi
+fi
+
+if [[ $mode == cleanup ]]; then
+    if command -v brew >/dev/null; then
+        run_step brew/cleanup env HOMEBREW_NO_AUTOREMOVE=1 brew cleanup
+    else
+        unavailable 'Homebrew cleanup (brew missing)'
+    fi
+fi
+
+print_summary() {
+    local label=$1
+    shift
+    printf '%s (%s)\n' "$label" "$#"
+    if (( $# )); then
+        printf '  %s\n' "$@"
+    fi
+}
+
+printf '\nupall summary\n'
+print_summary Succeeded "${successes[@]}"
+print_summary Failed "${failures[@]}"
+print_summary Skipped "${skipped[@]}"
+if (( ${#failures[@]} || disk_blocks )); then
+    printf 'Run again with --resume and the original selector and low-disk setting. Progress: %s\n' "$state" >&2
+    exit 1
+fi
+rm -f -- "$state" || die 'Cannot remove completed progress file.'
