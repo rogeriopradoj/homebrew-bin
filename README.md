@@ -82,25 +82,30 @@ $ utf8 text.txt # not-utf8, i.e. iso-8859-1
 
 ### Upall
 
-Update and upgrade [oh-my-zsh], [homebrew], [cask], [mas], [composer]
+Upall moved to the [dedicated tap](https://github.com/rogeriopradoj/homebrew-upall).
 
 #### Installation
 
+For a new installation:
+
 ```shell
-$ brew install rogeriopradoj/bin/upall
+brew install rogeriopradoj/upall/upall
+```
+
+If Upall is already installed from this tap, ensure the destination tap is
+present before refreshing the taps. Homebrew then migrates the installed
+formula's receipt, and you can upgrade Upall in place:
+
+```shell
+brew tap rogeriopradoj/upall
+brew update
+brew upgrade rogeriopradoj/upall/upall
 ```
 
 #### Usage
 
-```shell
-$ upall
-# upall: [oh-my-zsh] Upgrading
-# .
-# upall: [homebrew] Updating
-# .
-# upall: [homebrew] Upgrading all formulas
-# .
-```
+See the [Upall README](https://github.com/rogeriopradoj/homebrew-upall#usage)
+for workflow options and examples.
 
 ### FixAppCatalinaDosDude
 
