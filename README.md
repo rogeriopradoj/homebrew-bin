@@ -61,24 +61,27 @@ $ something-time-consuming; notify "a message"  #notifies: a message
 
 ### Utf8
 
-Create a utf8 version of any file, prepending a _ (underline) in the generated file
+Convert a text file to UTF-8. The output is written beside the input with an
+underscore prepended to its filename. Utf8 keeps the source and any existing
+output in place.
 
 #### Installation
 
 ```shell
-$ brew install rogeriopradoj/bin/utf8
+brew install rogeriopradoj/bin/utf8
 ```
 
 #### Usage
 
 ```shell
-$ utf8 text.txt # not-utf8, i.e. iso-8859-1
-# DONE
-#
-# Final Encoding: utf-8
-# Final file: _text.txt
-# Original Encoding: iso-8859-1
+utf8 "documents/old notes.txt"    # Creates documents/_old notes.txt
+utf8 -- -notes.txt               # Use -- for a filename beginning with a dash
+utf8 --help
 ```
+
+Utf8 uses `file` to detect the source encoding and `iconv` to convert it. A
+failed conversion leaves no destination file. Run `bash tests/utf8.sh` from
+the tap checkout to exercise conversion and collision handling.
 
 ### Upall
 
