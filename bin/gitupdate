@@ -1,42 +1,46 @@
 #!/usr/bin/env bash
 
-[[ "$1" == "--version" ]] && {
-    version="1.0.0"
-    build=""
+case ${1-} in
+    --version)
+        build=
+        if command -v sha2 >/dev/null; then
+            build=$(sha2 "$0" | awk '/SHA-256/ {print $NF; exit}')
+        fi
+        printf 'gitupdate version 1.1.0%s\n' "${build:++$build}"
+        exit 0
+        ;;
+    --help|-h)
+        printf '%s\n' 'Usage: gitupdate [--help | --version]' \
+            'Switch to local main or master, fast-forward from origin, and prune stale remote-tracking refs.'
+        exit 0
+        ;;
+esac
 
-    if hash sha2 &>/dev/null && hash grep &>/dev/null && hash cut &>/dev/null && hash xargs &>/dev/null; then
-        build="+$(sha2 $0 | grep SHA-256 | cut -f2- -d'=' | xargs)"
-    fi
-
-    printf "%s version %s%s\n" 'upall' $version $build
-    exit 0
+fail() {
+    printf 'gitupdate: %s\n' "$*" >&2
+    exit 1
 }
 
-if hash git &>/dev/null; then
-    main_branch="main"
+(( $# == 0 )) || fail 'Unknown argument. See --help.'
+command -v git >/dev/null || fail 'Git is required.'
+[[ $(git rev-parse --is-inside-work-tree 2>/dev/null) == true ]] ||
+    fail 'Run this command inside a Git working tree.'
+git remote get-url origin >/dev/null 2>&1 || fail 'No origin remote is configured.'
 
-    if git show-ref -q --heads $main_branch; then
-        continue
-    else
-        main_branch="master"
-    fi    
+changes=$(git status --porcelain --untracked-files=normal) || exit 1
+[[ -z $changes ]] || fail 'Commit or put aside working-tree changes before updating.'
 
-    printf '\033[0;32m%s\033[0m\n' 'checkout to main branch'
-    printf '\033[0;32m%s\033[0m\n' '//'
-    git checkout $main_branch
-    echo '.'
-    printf '\033[0;32m%s\033[0m\n' '\\'
-
-    printf '\033[0;32m%s\033[0m\n' 'pull from origin'
-    printf '\033[0;32m%s\033[0m\n' '//'
-    git pull origin $main_branch
-    echo '.'
-    printf '\033[0;32m%s\033[0m\n' '\\'
-
-    printf '\033[0;32m%s\033[0m\n' 'fetch pruning'
-    printf '\033[0;32m%s\033[0m\n' '//'
-    git fetch -p
-    echo '.'
-    printf '\033[0;32m%s\033[0m\n' '\\'
-
+if git show-ref --verify --quiet refs/heads/main; then
+    branch=main
+elif git show-ref --verify --quiet refs/heads/master; then
+    branch=master
+else
+    fail 'No local main or master branch was found.'
 fi
+
+printf 'Switching to %s\n' "$branch"
+git switch "$branch" || exit $?
+printf 'Fast-forwarding from origin/%s\n' "$branch"
+git pull --ff-only --no-rebase origin "$branch" || exit $?
+printf '%s\n' 'Pruning stale references from origin'
+git fetch --prune --no-prune-tags origin
