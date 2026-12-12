@@ -1,31 +1,59 @@
 #!/usr/bin/env bash
 
-[[ "$1" == "--version" ]] && {
-    version="1.0.0"
-    build=""
+if (( $# == 1 )); then
+    case $1 in
+        --version)
+            build=
+            if command -v sha2 >/dev/null; then
+                build=$(sha2 "$0" | awk '/SHA-256/ {print $NF; exit}')
+            fi
+            printf 'utf8 version 1.0.1%s\n' "${build:++$build}"
+            exit 0
+            ;;
+        --help|-h)
+            printf '%s\n' 'Usage: utf8 [--] FILE' \
+                'Convert FILE to UTF-8 and write _FILE beside it. Existing files are preserved.'
+            exit 0
+            ;;
+    esac
+fi
 
-    if hash sha2 &>/dev/null && hash grep &>/dev/null && hash cut &>/dev/null && hash xargs &>/dev/null; then
-        build="+$(sha2 $0 | grep SHA-256 | cut -f2- -d'=' | xargs)"
-    fi
-
-    printf "%s version %s%s\n" 'utf8' $version $build
-    exit 0
-}
-
-[[ -f "$1" ]] || {
-    echo "ERROR: Not a file"
+fail() {
+    printf 'utf8: %s\n' "$*" >&2
     exit 1
 }
 
-originalEncoding=$(file -b --mime-encoding "$1")
+[[ ${1-} != -- ]] || shift
+(( $# == 1 )) && [[ -n $1 ]] || fail 'Specify one input file. See --help.'
+input=$1
+[[ $input == /* ]] || input=./$input
+[[ -f $input ]] || fail "Not a file: $1"
 
-iconv -f $originalEncoding -t utf8 "$1" > "_$1"
+directory=${input%/*}/
+filename=_${input##*/}
+output=$directory$filename
+[[ ! -e $output && ! -L $output ]] || fail "Output already exists: $output"
 
-finalEncoding=$(file -b --mime-encoding "_$1")
+staging_dir=$(mktemp -d "${directory}.utf8.XXXXXX") || fail "Cannot create a temporary directory in $directory"
+staged_file=$staging_dir/$filename
+trap 'rm -f -- "$staged_file"; rmdir "$staging_dir"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-echo
-echo "DONE"
-echo
-echo "Final Encoding: $finalEncoding"
-echo "Final file: _$1"
-echo "Original Encoding: $originalEncoding"
+if [[ -s $input ]]; then
+    original_encoding=$(file -b --mime-encoding "$input") || fail "Cannot determine encoding: $input"
+    iconv -f "$original_encoding" -t UTF-8 "$input" > "$staged_file" ||
+        fail "Conversion failed: $input"
+    final_encoding=$(file -b --mime-encoding "$staged_file") || fail "Cannot inspect converted output: $input"
+else
+    : > "$staged_file" || fail "Cannot create output: $output"
+    original_encoding=empty
+    final_encoding=empty
+fi
+
+# Link into the parent by basename. An existing destination makes ln fail,
+# even if it appeared while iconv was running.
+ln "$staged_file" "$directory" || fail "Cannot create output: $output"
+
+printf '\nDONE\n\nFinal Encoding: %s\nFinal file: %s\nOriginal Encoding: %s\n' \
+    "$final_encoding" "$output" "$original_encoding"
