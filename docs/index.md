@@ -199,25 +199,27 @@ $ ocr-image-to-txt
 
 ### Gitupdate
 
-Git: Checkout to main branch, pull from upstream repo and prune staled branches
+Switch to the local `main` branch, or `master` when `main` is absent. Update it
+from `origin` by fast-forwarding, then prune stale remote-tracking references.
 
 #### Installation
 
 ```shell
-$ brew install rogeriopradoj/bin/gitupdate
+brew install rogeriopradoj/bin/gitupdate
 ```
 
 #### Usage
 
+Run from a Git working tree with Git 2.23 or later and an `origin` remote:
+
 ```shell
-$ gitupdate
-# checkout to main branch
-#   Switched to branch 'master'
-#   Your branch is up to date with 'origin/master'.
-#
-# pull from origin
-#   ..
-#   Fast-forward
-#
-# fetch pruning
+gitupdate
+gitupdate --help
 ```
+
+A dirty working tree or a failed branch switch stops the update. If local and
+remote history have diverged, Git stops before integrating changes. Resolve
+the divergence before running Gitupdate again.
+
+Run `bash tests/gitupdate.sh` from the tap checkout to test with temporary
+local Git repositories.
